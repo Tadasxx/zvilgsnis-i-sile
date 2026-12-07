@@ -1,0 +1,64 @@
+name: Svetainė + Airbnb užimtumas
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 * * * *"     # kas valandą atnaujina užimtumą iš Airbnb
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Paimti užimtas datas iš Airbnb
+        env:
+          ICAL_RUDAS: ${{ secrets.ICAL_RUDAS }}
+          ICAL_PILKAS: ${{ secrets.ICAL_PILKAS }}
+        run: |
+          python3 - <<'PY'
+          import os, json, re, urllib.request, datetime
+          def busy(url):
+              if not url:
+                  return []
+              req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+              text = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "ignore")
+              text = re.sub(r"\r?\n[ \t]", "", text)          # sujungti perkeltas eilutes
+              out = []
+              for ev in text.split("BEGIN:VEVENT")[1:]:
+                  s = re.search(r"DTSTART[^:]*:(\d{8})", ev)
+                  e = re.search(r"DTEND[^:]*:(\d{8})", ev)
+                  if s and e:
+                      f = lambda x: f"{x[:4]}-{x[4:6]}-{x[6:]}"
+                      out.append([f(s.group(1)), f(e.group(1))])   # išvykimo diena neįskaičiuota
+              return sorted(out)
+          data = {"rudas": [], "pilkas": [], "atnaujinta": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%MZ")}
+          for key, env in (("rudas", "ICAL_RUDAS"), ("pilkas", "ICAL_PILKAS")):
+              try:
+                  data[key] = busy(os.environ.get(env, "").strip())
+              except Exception as err:
+                  print("Nepavyko gauti", key, err)
+          json.dump(data, open("uzimtumas.json", "w"))
+          print({k: len(v) for k, v in data.items() if k != "atnaujinta"}, "užimtų laikotarpių")
+          PY
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+      - id: deployment
+        uses: actions/deploy-pages@v4
